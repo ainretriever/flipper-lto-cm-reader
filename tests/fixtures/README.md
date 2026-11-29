@@ -40,7 +40,7 @@ The factory-fresh layouts mirror the structure observed in captured dumps of unu
 
 ## `lto5_uninitialized.bin`
 
-- Synthetic 8160-byte CM with a factory-style directory modeled on the supplied blank tape layout
+- Synthetic 8192-byte (8 KiB, 256-block) CM with a factory-style directory modeled on the supplied blank tape layout
 - Uses the synthetic LTO-5 identity and manufacture date from `lto5_health.bin`
 - Application page at `0x1A0`, version-3 status page at `0x5C0`, zero loads
 - No initialisation or usage pages; unused directory slots point to `0x600`

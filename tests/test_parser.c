@@ -223,7 +223,7 @@ static void test_uninitialized(const char* path) {
     uint8_t* data = load_fixture(path, &size);
     CHECK(data != NULL);
     if(!data) return;
-    uint8_t read_map[255];
+    uint8_t read_map[256];
     memset(read_map, 1, sizeof(read_map));
     LtoCmParser parser = {data, size, read_map, size / LTO_CM_BLOCK_SIZE};
     LtoMediaInfo info = {0};
