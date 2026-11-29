@@ -113,6 +113,111 @@ static void test_cleaning_32byte_status(void) {
     free(data);
 }
 
+static void test_cleaning_unused(void) {
+    size_t size = 0;
+    uint8_t* data = load_fixture("tests/fixtures/cleaning_unused.bin", &size);
+    CHECK(data != NULL);
+    if(!data) return;
+
+    LtoCmParser parser = {
+        .data = data,
+        .size = size,
+        .blocks_read = NULL,
+        .block_count = size / LTO_CM_BLOCK_SIZE,
+    };
+    LtoMediaInfo info = {0};
+    LtoCleaning cleaning;
+    CHECK(lto_cm_identify_media(&parser, &info));
+    CHECK(info.media_kind == LtoMediaCleaning);
+    CHECK(info.cartridge_type == 0x8001U);
+    CHECK(lto_cm_is_unused_media(&parser));
+    CHECK(!lto_cm_has_factory_layout(&parser));
+    CHECK(lto_cm_parse_cleaning(&parser, &cleaning));
+    CHECK(!cleaning.status_available);
+    CHECK(cleaning.cleans_performed == 0U);
+    CHECK(cleaning.tape_length_quarter_m == 1276U);
+    CHECK(cleaning.last_location_quarter_m == 0U);
+    CHECK(cleaning.estimated_remaining == 56U);
+    CHECK(!cleaning.expired);
+    CHECK(strcmp(cleaning.manufacture_date, "2024-03-04") == 0);
+
+    /* Reproduce the targeted health read: bootstrap blocks plus the page table. */
+    uint8_t read_map[128];
+    memset(read_map, 0, sizeof(read_map));
+    for(size_t i = 0; i < 4U; i++) read_map[i] = 1;
+    for(size_t i = 6U; i < 14U; i++) read_map[i] = 1;
+    parser.blocks_read = read_map;
+    CHECK(lto_cm_parse_cleaning(&parser, &cleaning));
+    read_map[0xC0U / LTO_CM_BLOCK_SIZE] = 0;
+    CHECK(!lto_cm_is_unused_media(&parser));
+    CHECK(!lto_cm_parse_cleaning(&parser, &cleaning));
+    read_map[0xC0U / LTO_CM_BLOCK_SIZE] = 1;
+    parser.blocks_read = NULL;
+
+    /* A drive-written page means the cartridge is no longer factory fresh, so a
+     * missing status page must stay an error. */
+    data[0xC0] = 0x01;
+    data[0xC1] = 0x08;
+    CHECK(!lto_cm_is_unused_media(&parser));
+    CHECK(!lto_cm_parse_cleaning(&parser, &cleaning));
+    data[0xC0] = 0x0F;
+    data[0xC1] = 0xFE;
+
+    /* The same factory-fresh layout without a status page is valid data media. */
+    data[0x56] = 0x00;
+    data[0x57] = 0x10;
+    LtoMediaInfo data_info = {0};
+    LtoHealth health;
+    CHECK(lto_cm_identify_media(&parser, &data_info));
+    CHECK(data_info.media_kind == LtoMediaData);
+    CHECK(data_info.generation == 5U);
+    CHECK(lto_cm_is_unused_media(&parser));
+    CHECK(lto_cm_parse_health(&parser, &data_info, &health));
+    CHECK(health.uninitialized);
+    CHECK(health.load_count == 0U);
+    CHECK(strcmp(health.manufacture_date, "2024-03-04") == 0);
+
+    /* Factory-fresh media may also carry vendor extension pages; the report must
+     * not depend on the stricter factory-layout match. */
+    data[0x100] = 0x31;
+    data[0x101] = 0x05;
+    data[0x102] = 0x00;
+    data[0x103] = 0x40;
+    data[0x140] = 0x01;
+    data[0x141] = 0x80;
+    data[0x142] = 0x00;
+    data[0x143] = 0x40;
+    data[0xC0] = 0x01;
+    data[0xC1] = 0x05;
+    data[0xC2] = 0x01;
+    data[0xC3] = 0x00;
+    data[0xC4] = 0x01;
+    data[0xC5] = 0x80;
+    data[0xC6] = 0x01;
+    data[0xC7] = 0x40;
+    for(size_t off = 0xC8U; off < 0xF8U; off += 4U) {
+        data[off] = 0x0F;
+        data[off + 1U] = 0xFE;
+        data[off + 2U] = 0x01;
+        data[off + 3U] = 0x00;
+    }
+    data[0xF8] = 0x0F;
+    data[0xF9] = 0xFF;
+    data[0xFA] = 0x01;
+    data[0xFB] = 0x00;
+    CHECK(!lto_cm_has_factory_layout(&parser));
+    CHECK(lto_cm_is_unused_media(&parser));
+    CHECK(lto_cm_parse_health(&parser, &data_info, &health));
+    CHECK(health.uninitialized);
+    data[0x10F] = 0x01;
+    CHECK(!lto_cm_parse_health(&parser, &data_info, &health));
+    data[0x10F] = 0x00;
+
+    data[0x56] = 0x80;
+    data[0x57] = 0x01;
+    free(data);
+}
+
 static void test_uninitialized(const char* path) {
     size_t size = 0;
     uint8_t* data = load_fixture(path, &size);
@@ -159,11 +264,38 @@ static void test_uninitialized(const char* path) {
     free(data);
 }
 
+static void test_unused_cleaning_dump(const char* path) {
+    size_t size = 0;
+    uint8_t* data = load_fixture(path, &size);
+    CHECK(data != NULL);
+    if(!data) return;
+    const LtoCmParser parser = {
+        .data = data,
+        .size = size,
+        .blocks_read = NULL,
+        .block_count = size / LTO_CM_BLOCK_SIZE,
+    };
+    LtoMediaInfo info = {0};
+    LtoCleaning cleaning;
+    CHECK(lto_cm_identify_media(&parser, &info));
+    CHECK(info.media_kind == LtoMediaCleaning);
+    CHECK(lto_cm_is_unused_media(&parser));
+    CHECK(lto_cm_parse_cleaning(&parser, &cleaning));
+    CHECK(!cleaning.status_available);
+    CHECK(cleaning.cleans_performed == 0U);
+    CHECK(cleaning.last_location_quarter_m == 0U);
+    CHECK(cleaning.tape_length_quarter_m > 0U);
+    CHECK(!cleaning.expired);
+    free(data);
+}
+
 int main(int argc, char** argv) {
     test_uninitialized("tests/fixtures/lto5_uninitialized.bin");
     if(argc > 1) test_uninitialized(argv[1]);
+    if(argc > 2) test_unused_cleaning_dump(argv[2]);
     test_lto5_health();
     test_cleaning_32byte_status();
+    test_cleaning_unused();
     if(failures != 0) {
         fprintf(stderr, "%d parser regression test(s) failed\n", failures);
         return 1;

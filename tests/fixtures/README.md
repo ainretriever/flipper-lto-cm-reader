@@ -2,6 +2,8 @@
 
 These fixtures were constructed from scratch for automated tests. They do not contain data copied from a physical cartridge.
 
+The factory-fresh layouts mirror the structure observed in captured dumps of unused media, but every serial number, identifier and count is synthetic.
+
 ## `lto5_health.bin`
 
 - 4096-byte CM
@@ -23,6 +25,18 @@ These fixtures were constructed from scratch for automated tests. They do not co
 - Tape length: `300 m`
 - Used position: `55 m`
 - Estimated remaining cleanings under the application heuristic: `42`
+
+## `cleaning_unused.bin`
+
+- 4096-byte CM
+- Synthetic serial: `A5 B6 C7 D8`, BCC `0C`
+- Universal cleaning cartridge type `0x8001`
+- Manufacture date: `2024-03-04`
+- Manufacturer page at `0x40` and a vendor page at `0x80` only
+- No cartridge status page, matching a never-loaded cleaning cartridge
+- Tape length: `319 m`
+- Zero clean count and the maximum estimated remaining count
+- Empty unprotected page table, so the application must not request page `0x105`
 
 ## `lto5_uninitialized.bin`
 

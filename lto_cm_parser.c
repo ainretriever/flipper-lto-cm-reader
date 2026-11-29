@@ -120,6 +120,70 @@ bool lto_cm_has_factory_layout(const LtoCmParser* parser) {
     return false;
 }
 
+/* Both page tables must be fully read and terminate with an end-of-table entry,
+ * otherwise a missing page cannot be told apart from an unread directory. */
+static bool lto_cm_directory_is_complete(const LtoCmParser* parser) {
+    uint16_t unprotected_address = 0;
+    bool protected_eopt_found = false;
+    const size_t protected_end = parser->size < 128U ? parser->size : 128U;
+    for(size_t offset = 0x24U; (offset + 4U) <= protected_end; offset += 4U) {
+        if(!lto_range_is_read(parser, offset, 4U)) return false;
+        const uint8_t version = parser->data[offset] >> 4;
+        const uint16_t id =
+            ((uint16_t)(parser->data[offset] & 0x0FU) << 8) | parser->data[offset + 1U];
+        if((version == 0U) && (id == 0x0FFFU)) {
+            unprotected_address = lto_be16(&parser->data[offset + 2U]);
+            protected_eopt_found = true;
+            break;
+        }
+    }
+    if(!protected_eopt_found || (unprotected_address >= parser->size)) return false;
+
+    size_t unprotected_end = unprotected_address + LTO_DIRECTORY_SCAN_BYTES;
+    if((unprotected_end < unprotected_address) || (unprotected_end > parser->size)) {
+        unprotected_end = parser->size;
+    }
+    for(size_t offset = unprotected_address; (offset + 4U) <= unprotected_end; offset += 4U) {
+        if(!lto_range_is_read(parser, offset, 4U)) return false;
+        const uint8_t version = parser->data[offset] >> 4;
+        const uint16_t id =
+            ((uint16_t)(parser->data[offset] & 0x0FU) << 8) | parser->data[offset + 1U];
+        if((version == 0U) && (id == 0x0FFFU)) return true;
+    }
+    return false;
+}
+
+/* Pages a drive creates or updates once a cartridge is loaded. A factory-fresh
+ * cartridge has none of them, and some vendors do not pre-write the status page. */
+static const uint16_t lto_drive_pages[] = {
+    0x101U, /* Initialisation data */
+    0x102U, /* Tape write pass */
+    0x103U, /* Tape directory */
+    0x104U, /* EOD information */
+    0x106U, /* Mechanism related */
+    0x107U, /* Suspended append writes */
+    0x108U, /* Usage information 0 */
+    0x109U, /* Usage information 1 */
+    0x10AU, /* Usage information 2 */
+    0x10BU, /* Usage information 3 */
+    0x10DU, /* Cartridge content */
+    0x10EU, /* Partition EOD */
+};
+
+bool lto_cm_is_unused_media(const LtoCmParser* parser) {
+    if(!parser || !parser->data) return false;
+    if(!lto_cm_directory_is_complete(parser)) return false;
+    uint16_t address = 0;
+    if(!lto_cm_find_page(parser, 0x001U, &address) ||
+       !lto_cm_validate_page(parser, 0x001U, address, 64U)) {
+        return false;
+    }
+    for(size_t i = 0; i < sizeof(lto_drive_pages) / sizeof(lto_drive_pages[0]); i++) {
+        if(lto_cm_find_page(parser, lto_drive_pages[i], &address)) return false;
+    }
+    return true;
+}
+
 static bool lto_set_generation_parameters(LtoMediaInfo* info, uint8_t type_code) {
     switch(type_code) {
     case 0x01U:
@@ -234,15 +298,25 @@ bool lto_cm_parse_health(
     LtoHealth* health) {
     if(!parser || !info || !health || (info->media_kind != LtoMediaData)) return false;
     uint16_t manufacturer_address;
-    uint16_t status_address;
+    uint16_t status_address = 0;
     uint16_t usage_addresses[4];
     if(!lto_cm_find_page(parser, 0x001U, &manufacturer_address) ||
-       !lto_cm_find_page(parser, 0x105U, &status_address)) {
+       !lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U)) {
         return false;
     }
-    if(lto_cm_has_factory_layout(parser)) {
-        if(!lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U) ||
-           !lto_cm_validate_page(parser, 0x105U, status_address, 64U) ||
+    if(!lto_cm_find_page(parser, 0x105U, &status_address)) {
+        /* Factory-fresh cartridge without any cartridge status page: the media has
+         * never been loaded into a drive, so no usage counters exist yet. */
+        if(!lto_cm_is_unused_media(parser)) return false;
+        memset(health, 0, sizeof(*health));
+        health->uninitialized = true;
+        lto_parse_date(health->manufacture_date, &parser->data[manufacturer_address + 24U]);
+        return true;
+    }
+    if(lto_cm_has_factory_layout(parser) || lto_cm_is_unused_media(parser)) {
+        /* Zero loads and no drive-written pages: media straight from the factory.
+         * The directory may still hold vendor extension pages. */
+        if(!lto_cm_validate_page(parser, 0x105U, status_address, 64U) ||
            lto_be32(&parser->data[status_address + 12U]) != 0U) {
             return false;
         }
@@ -258,8 +332,7 @@ bool lto_cm_parse_health(
 
     const bool enhanced = info->generation >= 5U;
     const size_t usage_length = enhanced ? 96U : 64U;
-    if(!lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U) ||
-       !lto_cm_validate_page(parser, 0x105U, status_address, 64U)) {
+    if(!lto_cm_validate_page(parser, 0x105U, status_address, 64U)) {
         return false;
     }
     for(size_t i = 0; i < 4; i++) {
@@ -332,18 +405,23 @@ bool lto_cm_parse_health(
 
 bool lto_cm_parse_cleaning(const LtoCmParser* parser, LtoCleaning* cleaning) {
     if(!parser || !cleaning) return false;
-    uint16_t manufacturer_address;
-    uint16_t status_address;
+    uint16_t manufacturer_address = 0;
+    uint16_t status_address = 0;
     if(!lto_cm_find_page(parser, 0x001U, &manufacturer_address) ||
-       !lto_cm_find_page(parser, 0x105U, &status_address) ||
-       !lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U) ||
-       !lto_cm_validate_page(parser, 0x105U, status_address, 28U)) {
+       !lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U)) {
         return false;
     }
+    const bool status_available =
+        lto_cm_find_page(parser, 0x105U, &status_address) &&
+        lto_cm_validate_page(parser, 0x105U, status_address, 28U);
+    if(!status_available && !lto_cm_is_unused_media(parser)) return false;
 
     memset(cleaning, 0, sizeof(*cleaning));
-    cleaning->cleans_performed = lto_be32(&parser->data[status_address + 12U]);
-    cleaning->last_location_quarter_m = lto_be16(&parser->data[status_address + 26U]);
+    cleaning->status_available = status_available;
+    if(status_available) {
+        cleaning->cleans_performed = lto_be32(&parser->data[status_address + 12U]);
+        cleaning->last_location_quarter_m = lto_be16(&parser->data[status_address + 26U]);
+    }
     cleaning->tape_length_quarter_m = lto_be16(&parser->data[manufacturer_address + 32U]);
     lto_parse_date(
         cleaning->manufacture_date, &parser->data[manufacturer_address + 24U]);

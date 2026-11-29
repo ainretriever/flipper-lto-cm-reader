@@ -518,11 +518,14 @@ const usageByRecency = [...parsed.fields.usageInformation].sort(
 );
 if (parsed.fields.cartridgeManufacturer.cleaning) {
     const tapeLength = parsed.fields.cartridgeManufacturer.tapeLength;
-    const used = parsed.fields.statusAndTapeAlert.lastCleaningPositionQuarterMetres;
+    const status = parsed.fields.statusAndTapeAlert;
+    /* Factory-fresh cleaning cartridges may have no status page written yet. */
+    const used = status ? status.lastCleaningPositionQuarterMetres : 0;
     const remaining = tapeLength - 44 - used;
     parsed.derived = {
         cleaning: {
-            cleansPerformed: parsed.fields.statusAndTapeAlert.threadCount,
+            cleansPerformed: status ? status.threadCount : 0,
+            statusAvailable: Boolean(status),
             tapeLengthQuarterMetres: tapeLength,
             usedQuarterMetres: used,
             estimatedRemaining: remaining > 0 ? Math.floor(remaining / 22) : 0,
