@@ -2,19 +2,23 @@
 
 An experimental, read-only Flipper Zero application for reading the cartridge memory (CM) fitted to LTO tape cartridges.
 
-The application can display selected health information without reading the entire CM, or save a complete raw dump to the SD card for offline analysis. It also recognizes universal LTO cleaning cartridges.
+The application can display selected health information without reading the entire CM, or save a complete raw dump to the SD card for offline analysis. It also recognizes universal LTO cleaning cartridges, including factory-fresh ones whose CM has no status page yet.
 
 ## Status
 
 Hardware-tested:
 
 - LTO-5 rewritable data cartridges, including an uninitialized cartridge
-- Momentum mntm-012 (`d3f89dfe`), API 87.1 (uninitialized-cartridge fix tested on hardware)
+- Momentum mntm-012 (`d3f89dfe`), API 87.1 (uninitialized-cartridge and factory-fresh fixes tested on hardware)
 - Universal cleaning cartridges with 32-byte and 64-byte status pages
 - Momentum mntm-003 (`186bc96`), API 62.0
+- Factory-fresh universal cleaning cartridges whose CM contains only manufacturer pages and no cartridge status page
+- Factory-fresh data cartridges that have manufacturer pages but no status page at all
 
 Build-tested:
 
+- Momentum mntm-012 (`d3f89dfe`) with `ufbt`, API 87.1
+- Flipper Zero official firmware 1.5.1 with `ufbt`, API 88.2
 - Flipper Zero development firmware, API 88.0
 
 Implemented but not yet verified with physical media:
@@ -22,7 +26,7 @@ Implemented but not yet verified with physical media:
 - LTO generations 1-4 and 6-9
 - WORM cartridges
 - LTO-7 Type M cartridges
-- Extended block addressing used by larger CM devices
+- 16 KiB and 32 KiB CM devices
 
 Treat support outside the hardware-tested list as experimental.
 
@@ -30,10 +34,13 @@ Treat support outside the hardware-tested list as experimental.
 
 - Read-only LTO CM protocol implementation over the Flipper Zero NFC hardware
 - Recognizes uninitialized data cartridges with a complete factory page table and zero load count; displays manufacture date and marks usage as unavailable
+- Reads factory-fresh media that has no cartridge status page at all instead of failing on an empty page table; reports it as unused
 - Partial reads for health information
 - Estimated cumulative written and read data
 - Full-volume-equivalent passes, load count, retries, error counters, pass counters, maximum tape temperature, and manufacture date
 - Cleaning count, used tape length, and estimated remaining cleanings for supported universal cleaning cartridges
+- Handles unused cleaning cartridges with no status page: zero cleans and an estimated maximum number of cleanings from the tape length
+- Full dumps cover the entire declared CM capacity (256 blocks for an 8 KiB chip); a chip that does not expose its final block is handled without aborting
 - Complete raw CM dump to the SD card
 - Safe cancellation and bounded communication retries
 
@@ -80,7 +87,7 @@ node tools/lto_cm_parse.js cartridge.bin
 
 ## Tests
 
-The repository contains synthetic fixtures for an LTO-5 data cartridge , an uninitialized LTO-5 cartridge, and a universal cleaning cartridge with a 32-byte status page. They contain no data copied from physical media.
+The repository contains synthetic fixtures for an LTO-5 data cartridge, an uninitialized LTO-5 cartridge, a universal cleaning cartridge with a 32-byte status page, and a factory-fresh cleaning cartridge without a status page. They contain no data copied from physical media.
 
 Run the pure C parser tests with a host C compiler:
 

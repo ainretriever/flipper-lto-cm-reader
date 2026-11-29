@@ -19,8 +19,8 @@
 #define LTO_REQUEST_STANDARD      (0x45U)
 #define LTO_REQUEST_STANDARD_BITS (7U)
 #define LTO_RESPONSE_CAPACITY     (32U)
-#define LTO_MAX_BLOCK_COUNT       (1023U)
-#define LTO_MAX_CM_SIZE           (32736U)
+#define LTO_MAX_BLOCK_COUNT       (1024U)
+#define LTO_MAX_CM_SIZE           (32768U)
 #define LTO_BLOCK_SIZE            (32U)
 #define LTO_HALF_BLOCK_SIZE       (16U)
 #define LTO_READ_RESPONSE_SIZE    (18U)
@@ -32,6 +32,7 @@
 #define LTO_MAX_CONSECUTIVE_ERRORS (20U)
 #define LTO_EXTENDED_READ_BLOCK   (0x21U)
 #define LTO_STANDARD_READ_BLOCK   (0x30U)
+#define LTO_STANDARD_READ_MAX_BLOCK (0xFFU)
 #define LTO_DIRECTORY_SCAN_BYTES  (256U)
 
 typedef enum {
@@ -122,7 +123,9 @@ static uint16_t lto_be16(const uint8_t* data) {
 }
 
 static void lto_prepare_read(LtoApp* app, size_t block) {
-    if(block <= UINT8_MAX) {
+    /* READ BLOCK has a single-byte block address, so it only covers blocks 0..254.
+     * Block 255 and above need READ BLOCK EXT. */
+    if(block < LTO_STANDARD_READ_MAX_BLOCK) {
         const uint8_t command[] = {LTO_STANDARD_READ_BLOCK, (uint8_t)block};
         bit_buffer_copy_bytes(app->tx_buffer, command, sizeof(command));
     } else {
@@ -153,6 +156,21 @@ static bool lto_find_page(const LtoApp* app, uint16_t page_id, uint16_t* address
         .block_count = app->state.cm_block_count,
     };
     return lto_cm_find_page(&parser, page_id, address);
+}
+
+static bool lto_has_page(const LtoApp* app, uint16_t page_id) {
+    uint16_t address = 0;
+    return lto_find_page(app, page_id, &address) && (address < app->state.cm_size);
+}
+
+static bool lto_media_is_unused(const LtoApp* app) {
+    const LtoCmParser parser = {
+        .data = app->cm,
+        .size = app->state.cm_size,
+        .blocks_read = app->blocks_read,
+        .block_count = app->state.cm_block_count,
+    };
+    return lto_cm_is_unused_media(&parser);
 }
 
 static bool lto_add_page_blocks(
@@ -206,6 +224,11 @@ static bool lto_build_payload_plan(LtoApp* app) {
     }
 
     if(app->state.media_kind == LtoMediaCleaning) {
+        if(!lto_has_page(app, 0x105U)) {
+            /* Factory-fresh cleaning cartridge: no status page has been written yet,
+             * so the manufacturer page read during bootstrap is all there is. */
+            return lto_media_is_unused(app);
+        }
         return lto_add_page_blocks(app, 0x105U, 28U);
     }
 
@@ -215,7 +238,12 @@ static bool lto_build_payload_plan(LtoApp* app) {
         .blocks_read = app->blocks_read,
         .block_count = app->state.cm_block_count,
     };
-    if(lto_cm_has_factory_layout(&parser)) {
+    if(!lto_has_page(app, 0x105U)) {
+        /* Unused data cartridge whose vendor did not pre-write a status page. */
+        return lto_cm_is_unused_media(&parser);
+    }
+    if(lto_cm_has_factory_layout(&parser) || lto_cm_is_unused_media(&parser)) {
+        /* Factory-fresh media with a pre-written, still empty status page. */
         return lto_add_page_blocks(app, 0x105U, 64U);
     }
 
@@ -238,16 +266,16 @@ static bool lto_set_cm_size(LtoState* state, uint8_t size_kib) {
         state->cm_block_count = 128U;
         break;
     case 8U:
-        state->cm_size = 8160U;
-        state->cm_block_count = 255U;
+        state->cm_size = 8192U;
+        state->cm_block_count = 256U;
         break;
     case 16U:
-        state->cm_size = 16352U;
-        state->cm_block_count = 511U;
+        state->cm_size = 16384U;
+        state->cm_block_count = 512U;
         break;
     case 32U:
-        state->cm_size = 32736U;
-        state->cm_block_count = 1023U;
+        state->cm_size = 32768U;
+        state->cm_block_count = 1024U;
         break;
     default:
         return false;
@@ -402,12 +430,17 @@ static void lto_draw_cleaning(Canvas* canvas, const LtoState* state) {
     canvas_set_font(canvas, FontSecondary);
     snprintf(line, sizeof(line), "Made: %s", cleaning->manufacture_date);
     canvas_draw_str(canvas, 2, 24, line);
-    snprintf(
-        line,
-        sizeof(line),
-        "Cleans: %lu  Remain~%u",
-        (unsigned long)cleaning->cleans_performed,
-        cleaning->estimated_remaining);
+    if(cleaning->status_available) {
+        snprintf(
+            line,
+            sizeof(line),
+            "Cleans: %lu  Remain~%u",
+            (unsigned long)cleaning->cleans_performed,
+            cleaning->estimated_remaining);
+    } else {
+        /* No status page yet: the cleaning cartridge has never been used. */
+        snprintf(line, sizeof(line), "Unused  Remain~%u", cleaning->estimated_remaining);
+    }
     canvas_draw_str(canvas, 2, 37, line);
     snprintf(
         line,
@@ -632,15 +665,23 @@ static NfcCommand lto_nfc_callback(NfcEvent event, void* context) {
                 valid_response = true;
 
                 if(!terminal && (app->state.target_index >= app->state.target_count)) {
+                    /* A plan stage can finish without scheduling more blocks, for
+                     * example a factory-fresh cartridge that has no status page to
+                     * read. Keep advancing until a stage adds work or the operation
+                     * completes, otherwise the read loop would index past the plan. */
                     bool complete = false;
-                    if(!lto_advance_read_plan(app, &complete)) {
-                        if(app->state.error == LtoErrorNone) {
-                            app->state.error = LtoErrorDirectory;
+                    do {
+                        if(!lto_advance_read_plan(app, &complete)) {
+                            if(app->state.error == LtoErrorNone) {
+                                app->state.error = LtoErrorDirectory;
+                            }
+                            app->state.screen = LtoScreenError;
+                            app->state.operation_complete = true;
+                            terminal = true;
+                            break;
                         }
-                        app->state.screen = LtoScreenError;
-                        app->state.operation_complete = true;
-                        terminal = true;
-                    } else if(complete) {
+                    } while(!complete && (app->state.target_index >= app->state.target_count));
+                    if(!terminal && complete) {
                         app->state.operation_complete = true;
                         terminal = true;
                     }
@@ -662,9 +703,28 @@ static NfcCommand lto_nfc_callback(NfcEvent event, void* context) {
         if(app->state.consecutive_errors >= LTO_MAX_CONSECUTIVE_ERRORS) {
             const bool reading_block = (app->state.stage == LtoStageReadFirstHalf) ||
                                        (app->state.stage == LtoStageReadSecondHalf);
-            lto_set_terminal_error(
-                app, reading_block ? LtoErrorRead : LtoErrorCommunication);
-            terminal = true;
+            const bool final_block =
+                reading_block && (app->state.current_block + 1U == app->state.cm_block_count);
+            if((app->state.mode == LtoModeFull) && final_block) {
+                /* The chip commonly does not expose the last block of the declared
+                 * capacity. Leave it zero-filled instead of aborting the dump. */
+                app->state.consecutive_errors = 0;
+                app->blocks_read[app->state.current_block] = 0U;
+                app->state.target_index++;
+                if(app->state.target_index >= app->state.target_count) {
+                    app->state.operation_complete = true;
+                    app->state.screen = LtoScreenFullComplete;
+                    terminal = true;
+                } else {
+                    app->state.current_block = app->target_blocks[app->state.target_index];
+                    app->state.stage = LtoStageReadFirstHalf;
+                    lto_prepare_read(app, app->state.current_block);
+                }
+            } else {
+                lto_set_terminal_error(
+                    app, reading_block ? LtoErrorRead : LtoErrorCommunication);
+                terminal = true;
+            }
         }
     }
     const bool should_stop = terminal || app->state.stop_requested;
