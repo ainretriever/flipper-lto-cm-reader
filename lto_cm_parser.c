@@ -240,9 +240,11 @@ bool lto_cm_parse_health(
        !lto_cm_find_page(parser, 0x105U, &status_address)) {
         return false;
     }
+    /* LTO-1 to LTO-4 use a 32-byte status page. LTO-5 and later use 64 bytes. */
+    const size_t status_length = (info->generation >= 5U) ? 64U : 32U;
     if(lto_cm_has_factory_layout(parser)) {
         if(!lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U) ||
-           !lto_cm_validate_page(parser, 0x105U, status_address, 64U) ||
+           !lto_cm_validate_page(parser, 0x105U, status_address, status_length) ||
            lto_be32(&parser->data[status_address + 12U]) != 0U) {
             return false;
         }
@@ -259,7 +261,7 @@ bool lto_cm_parse_health(
     const bool enhanced = info->generation >= 5U;
     const size_t usage_length = enhanced ? 96U : 64U;
     if(!lto_cm_validate_page(parser, 0x001U, manufacturer_address, 64U) ||
-       !lto_cm_validate_page(parser, 0x105U, status_address, 64U)) {
+       !lto_cm_validate_page(parser, 0x105U, status_address, status_length)) {
         return false;
     }
     for(size_t i = 0; i < 4; i++) {
