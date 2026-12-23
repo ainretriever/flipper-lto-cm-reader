@@ -47,9 +47,24 @@ try {
     assert.strictEqual(cleaning.fields.statusAndTapeAlert.pageLength, 32);
     assert.deepStrictEqual(cleaning.derived.cleaning, {
         cleansPerformed: 10,
+        statusAvailable: true,
         tapeLengthQuarterMetres: 1200,
         usedQuarterMetres: 220,
         estimatedRemaining: 42,
+        expired: false,
+    });
+
+    const unusedCleaning = parseFixture("cleaning_unused.bin");
+    assert.strictEqual(unusedCleaning.cmManufacturerInformation.serialCheckValid, true);
+    assert.strictEqual(unusedCleaning.fields.cartridgeManufacturer.cleaning, true);
+    assert.strictEqual(unusedCleaning.fields.cartridgeManufacturer.dateOfManufacture, "20240304");
+    assert.strictEqual(unusedCleaning.fields.statusAndTapeAlert, null);
+    assert.deepStrictEqual(unusedCleaning.derived.cleaning, {
+        cleansPerformed: 0,
+        statusAvailable: false,
+        tapeLengthQuarterMetres: 1276,
+        usedQuarterMetres: 0,
+        estimatedRemaining: 56,
         expired: false,
     });
 
