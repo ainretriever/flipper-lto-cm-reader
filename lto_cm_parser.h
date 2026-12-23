@@ -39,6 +39,8 @@ typedef struct {
     uint16_t last_location_quarter_m;
     uint16_t estimated_remaining;
     bool expired;
+    /* False for a factory-fresh cleaning cartridge whose CM has no status page yet. */
+    bool status_available;
     char manufacture_date[11];
 } LtoCleaning;
 
@@ -75,3 +77,8 @@ bool lto_cm_parse_cleaning(const LtoCmParser* parser, LtoCleaning* cleaning);
 
 /* Complete factory directory with no drive-created pages; status is checked separately. */
 bool lto_cm_has_factory_layout(const LtoCmParser* parser);
+
+/* Manufacturer page valid and no drive-written pages listed in the page tables.
+ * A pre-written cartridge status page is allowed; the parsers validate its
+ * contents before reporting the media as factory-fresh. */
+bool lto_cm_is_unused_media(const LtoCmParser* parser);
