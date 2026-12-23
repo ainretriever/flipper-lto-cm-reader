@@ -5,8 +5,10 @@ App(
     name="LTO CM Reader",
     apptype=FlipperAppType.EXTERNAL,
     entry_point="lto_cm_probe_app",
-    fap_version="0.1.1",
+    fap_version="0.1.2",
     requires=["gui"],
     stack_size=2 * 1024,
     fap_category="NFC",
+    # Host-side tests live in tests/ and must not be linked into the FAP.
+    sources=["lto_cm_reader.c", "lto_cm_parser.c"],
 )
