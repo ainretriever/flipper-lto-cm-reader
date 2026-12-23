@@ -506,9 +506,9 @@ const parsed = {
             description: "EOD, alerts, usage and LTO-5 health extensions",
         },
         fullDump: {
-            ranges: ["0-254"],
-            blockCount: 255,
-            description: "Complete raw CM image",
+            ranges: ["0-255"],
+            blockCount: 256,
+            description: "Complete 8 KiB raw CM image",
         },
     },
 };
